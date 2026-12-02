@@ -2948,6 +2948,7 @@ characteristics <- \(d, by = NULL) summarise(d,
     `Median age` = median(Dem_Age, na.rm = TRUE),
     `Women (%)` = pct_of(Dem_Gender == "Female"),
     `Men (%)` = pct_of(Dem_Gender == "Male"),
+    `With children (%)` = pct_of(if_else(Dem_Child_numb %in% c(NA, ""), NA, Dem_Child_numb != "I have no children")),
     `PhD / Student (%)` = pct_of(Work_Career_Stage == "PhD / Student"),
     `Permanent (%)` = pct_of(Work_Career_Stage == "Permanent"),
     `No publication (%)` = pct_of(Work_Publication == "No"),
@@ -4181,7 +4182,9 @@ p_cor_items <- cor_long |>
   labs(x = NULL, y = NULL, tag = "B", title = "Item Correlations",
        subtitle = "Items in the same order as in A; |r| ≥ .30 labelled; facets framed")
 
-# Facet correlations (CFA), significant ones only
+# Facet correlations (CFA), significant ones only. The links of Slow Science
+# are doubled by its correlations among participants familiar with the
+# movement (chunk slow_science_sensitivity), which change the picture
 facet_pos <- tibble(Facet = c("Slow Science", "Green Science", "Ethical Science", "Rigorous Science", "Open Science"),
                     angle = (90 - 72 * 0:4) * pi / 180) |>
   mutate(x = cos(angle), y = sin(angle), Latent = str_replace(Facet, " ", "_"))
@@ -4189,12 +4192,30 @@ cfa_cor <- lavaan::parameterEstimates(fit_cfa) |>
   filter(op == "~~", lhs != rhs) |>
   left_join(select(facet_pos, lhs = Latent, x, y), by = "lhs") |>
   left_join(select(facet_pos, rhs = Latent, xend = x, yend = y), by = "rhs")
-p_cor_facets <- cfa_cor |>
+fmt_r <- \(r) str_replace(sprintf("%.2f", r), "^(-?)0", "\\1")
+col_familiar <- "#B34700"
+cor_familiar <- lavaan::parameterEstimates(fit_ss_familiar) |>
+  filter(op == "~~", lhs != rhs, lhs == "Slow_Science" | rhs == "Slow_Science") |>
+  select(lhs, rhs, est_fam = est, lo_fam = ci.lower, hi_fam = ci.upper)
+cor_edges <- cfa_cor |>
   filter(ci.lower > 0 | ci.upper < 0) |>
+  left_join(cor_familiar, by = c("lhs", "rhs")) |>
+  mutate(slow = !is.na(est_fam), sig_fam = slow & (lo_fam > 0 | hi_fam < 0),
+         label = ifelse(slow, paste0(fmt_r(est), " &rarr; <span style='color:", col_familiar, "'>",
+                                     ifelse(sig_fam, paste0("<b>", fmt_r(est_fam), "</b>"), fmt_r(est_fam)), "</span>"),
+                        fmt_r(est)),
+         # Slow Science links: two parallel lines (all participants, familiar only)
+         len = sqrt((xend - x)^2 + (yend - y)^2), nx = -(yend - y) / len, ny = (xend - x) / len,
+         off = ifelse(slow, 0.035, 0))
+shift_edge <- \(d, s) mutate(d, x = x + s * off * nx, xend = xend + s * off * nx, y = y + s * off * ny, yend = yend + s * off * ny)
+p_cor_facets <- cor_edges |>
   ggplot() +
-  geom_segment(aes(x = x, y = y, xend = xend, yend = yend, linewidth = abs(est)), color = "grey55", alpha = 0.8) +
-  geom_label(aes(x = (x + xend) / 2, y = (y + yend) / 2, label = str_replace(sprintf("%.2f", est), "^(-?)0", "\\1")),
-             size = 3, fill = "white", label.size = 0, label.padding = unit(0.15, "lines"), color = "grey20") +
+  geom_segment(data = shift_edge(cor_edges, -1), aes(x = x, y = y, xend = xend, yend = yend, linewidth = abs(est)),
+               color = "grey55", alpha = 0.8) +
+  geom_segment(data = shift_edge(filter(cor_edges, sig_fam), 1), aes(x = x, y = y, xend = xend, yend = yend, linewidth = abs(est_fam)),
+               color = col_familiar) +
+  ggtext::geom_richtext(aes(x = (x + xend) / 2, y = (y + yend) / 2, label = label), size = 3, fill = "white", label.size = 0,
+                        label.padding = unit(0.15, "lines"), color = "grey20") +
   geom_point(data = facet_pos, aes(x = x, y = y, color = Facet), size = 23) +
   geom_text(data = facet_pos, aes(x = x, y = y, label = str_replace(Facet, " ", "\n")),
             color = "white", fontface = "bold", size = 3, lineheight = 0.9) +
@@ -4202,10 +4223,13 @@ p_cor_facets <- cfa_cor |>
   scale_linewidth_continuous(range = c(0.5, 4), guide = "none") +
   coord_equal(xlim = c(-1.25, 1.25), ylim = c(-1.1, 1.25)) +
   theme_void(base_size = 10) +
-  theme(plot.title = element_text(face = "bold", size = 11), plot.subtitle = element_text(color = "grey40", size = 9),
+  theme(plot.title = element_text(face = "bold", size = 11),
+        plot.subtitle = ggtext::element_markdown(color = "grey40", size = 9, lineheight = 1.2),
         plot.title.position = "plot") +
   labs(tag = "C", title = "Correlations between Facets",
-       subtitle = "Latent correlations (CFA) whose 95% CI excludes 0")
+       subtitle = paste0("Latent correlations (CFA) whose 95% CI excludes 0; for Slow Science,<br>",
+                         "all participants (grey) &rarr; <span style='color:", col_familiar, "'>the ",
+                         lavaan::nobs(fit_ss_familiar), " familiar with slow science</span>"))
 
 # The legends fill the space beside C (a guide area collects them only at the
 # top level of the layout)
